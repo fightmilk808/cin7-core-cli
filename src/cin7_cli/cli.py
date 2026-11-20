@@ -132,6 +132,7 @@ def build_parser(only_group: str | None = "*") -> argparse.ArgumentParser:
     _common(raw, write=True)
 
     tui = top.add_parser("tui", help="browse and run read operations in a terminal UI (needs the tui extra)")
+    tui.add_argument("--no-splash", action="store_true", help="open the operation browser immediately")
     tui.add_argument("--rate", type=float, default=float(auth.setting("CIN7_RATE_PER_MIN", str(DEFAULT_PER_MIN))))
 
     top.add_parser("mcp", help="run an MCP server on stdio: map lookups and public API reads, no writes")
@@ -494,7 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         except ImportError:
             print("cin7: the TUI needs Textual: pip install 'cin7-core-cli[tui]'", file=sys.stderr)
             return EXIT_USAGE
-        return tui.run(args.rate)
+        return tui.run(args.rate, splash=not args.no_splash)
     if args.command == "mcp":
         from . import mcp
 

@@ -26,7 +26,7 @@ def _param(app, flag: str) -> Input:
 
 
 def _groups(tree):
-    return [(h, g) for h in tree.root.children for g in h.children if isinstance(g.data, tuple) and g.data[0] == "group"]
+    return [(h, g) for h in tree.root.children[1].children for g in h.children if isinstance(g.data, tuple) and g.data[0] == "group"]
 
 
 async def test_tree_sections_and_main_groups_first(tmp_path):
@@ -36,15 +36,17 @@ async def test_tree_sections_and_main_groups_first(tmp_path):
         tree = app.query_one("#ops", Tree)
         app._fill_tree("")
         await pilot.pause()
-        heads = [str(h.label) for h in tree.root.children]
+        assert [str(n.label) for n in tree.root.children] == ["Quick views", "All operations"]
+        assert app.sidebar_width == 30 and tree.root.children[1].is_expanded
+        heads = [str(h.label) for h in tree.root.children[1].children]
         assert "MAIN" in heads[0] and "PUBLIC API" in heads[1] and "INTERNAL" in heads[2]
         assert "PRINT" in heads[3] and "REFERENCE" in heads[4]
-        main = [g.data[1] for g in tree.root.children[0].children]
+        main = [g.data[1] for g in tree.root.children[1].children[0].children]
         assert main == ["product", "sale", "stock", "production", "purchase"]
         groups = _groups(tree)
         assert len(groups) == len(spec.groups())
         assert sum(len(g.children) for _, g in groups) == len(spec.operations())
-        assert len(tree.root.children[3].children) == len(printing.endpoints())
+        assert len(tree.root.children[1].children[3].children) == len(printing.endpoints())
         app.query_one("#filter", Input).value = "saleList"
         await pilot.pause()
         assert [g.data[1] for _, g in _groups(tree)][0] == "sale"
@@ -173,7 +175,7 @@ async def test_row_select_shows_record(mock, tmp_path):
 
 
 def _ops_in_tree(tree):
-    return [n.data for h in tree.root.children for g in h.children for n in g.children]
+    return [n.data for h in tree.root.children[1].children for g in h.children for n in g.children]
 
 
 async def test_writes_hidden_by_default_and_toggle(tmp_path):
@@ -362,15 +364,15 @@ async def test_pin_and_recent_sections(mock, tmp_path):
         await pilot.pause()
         await pilot.press("p")
         assert app.pins == ["sale list"]
-        heads = [str(h.label) for h in app.query_one("#ops", Tree).root.children]
-        assert "PINNED" in heads[0]
+        heads = [str(h.label) for h in app.query_one("#ops", Tree).root.children[0].children]
+        assert any("PINNED" in h for h in heads)
         app.action_run()
         await _settle(app, pilot)
         assert app.recent == ["sale list"]
         await pilot.press("p")
         assert app.pins == []
-        heads = [str(h.label) for h in app.query_one("#ops", Tree).root.children]
-        assert "RECENT" in heads[0]
+        heads = [str(h.label) for h in app.query_one("#ops", Tree).root.children[0].children]
+        assert any("RECENT" in h for h in heads)
     assert Cin7Tui(export_dir=tmp_path).recent == ["sale list"], "remembered across sessions"
 
 
@@ -654,10 +656,22 @@ async def test_text_in_an_id_field_is_looked_up(mock, tmp_path):
 async def test_lists_are_bold_in_the_sidebar(tmp_path):
     from cin7_cli.tui import leaf_label
 
-    assert leaf_label(spec.find("sale", "list")) == "[bold]list[/]"
-    assert leaf_label(spec.find("sale", "credit-note-list")) == "[bold]credit-note-list[/]"
+    assert leaf_label(spec.find("sale", "list")) == "[bold]⚡ list[/]"
+    assert leaf_label(spec.find("sale", "credit-note-list")) == "[bold]⚡ credit-note-list[/]"
     assert leaf_label(spec.find("production", "order-list")).startswith("[bold]")
-    assert leaf_label(spec.find("sale", "get")) == "get", "a single record is not a list"
+    assert leaf_label(spec.find("sale", "get")) == "⚡ get", "a single record is not a list"
     assert "bold" not in leaf_label(spec.find("sale", "create")), "writes stay amber"
     web = next(o for o in spec.operations() if o.source == "web" and o.runnable and o.paged)
     assert "bold" in leaf_label(web, "#b58ad8")
+
+
+async def test_public_splash_returns_to_operation_browser():
+    from cin7_cli.tui_skin import WordmarkSplash
+
+    app = Cin7Tui(splash=True)
+    async with app.run_test(size=(120, 40)) as pilot:
+        assert isinstance(app.screen, WordmarkSplash)
+        await pilot.pause(0.85)
+        assert not isinstance(app.screen, WordmarkSplash)
+        assert app.theme == "cin7-core"
+        assert app.query_one("#ops", Tree).root.children[1].is_expanded

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import time
@@ -47,6 +48,7 @@ from textual.widgets import (
 )
 
 from . import auth, output, paging, printing, ratelimit, resolve, rowtools, runner, spec
+from .tui_skin import CORE, WordmarkSplash
 from .cli import TYPE_HINT, TYPES
 from .client import ApiError, base_url
 from .safety import PRINT_NOTE
@@ -220,7 +222,7 @@ class HelpScreen(ModalScreen):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll():
-            yield Static("[bold #ffb454]Cin7 TUI keys[/]  [dim]Esc, ? or q closes[/]\n")
+            yield Static("[bold]Cin7 TUI keys[/]  [dim]Esc, ? or q closes[/]\n")
             yield Static(help_table())
 
     def action_close(self) -> None:
@@ -242,12 +244,12 @@ def leaf_label(o: spec.Operation, style: str = "") -> str:
     if o.is_public:
         if o.is_write:
             return f"[yellow]✎ {o.name}[/]"
-        return f"[bold]{o.name}[/]" if is_list(o) else o.name
+        return f"[bold]⚡ {o.name}[/]" if is_list(o) else f"⚡ {o.name}"
     if o.source != "web":
         return f"[dim]· {o.name}[/]"
     if not o.runnable:
         return f"[dim strike]⛔ {o.name}[/]"
-    mark = "⬇ " if o.file else "↻ " if o.read_via_post else ""
+    mark = "⬇ " if o.file else "↻ " if o.read_via_post else "⚡ "
     weight = "bold " if is_list(o) else ""
     return f"[{weight}{style}]{mark}{o.name}[/]" if (style or weight) else f"{mark}{o.name}"
 
@@ -285,17 +287,17 @@ def fill_json(node, value: object) -> None:
             node.add_leaf(label, data=("leaf", v))
 
 
-def load_ui_state() -> dict:
+def load_ui_state(filename: str = "ui.json") -> dict:
     """Sidebar width, compact mode and cell width, remembered between sessions."""
     try:
-        return json.loads((auth.config_path().parent / "ui.json").read_text())
+        return json.loads((auth.config_path().parent / filename).read_text())
     except (OSError, ValueError):
         return {}
 
 
-def save_ui_state(state: dict) -> None:
+def save_ui_state(state: dict, filename: str = "ui.json") -> None:
     try:
-        path = auth.config_path().parent / "ui.json"
+        path = auth.config_path().parent / filename
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(state))
     except OSError:
@@ -378,7 +380,7 @@ def help_table():
     from rich.table import Table
 
     t = Table.grid(padding=(0, 2), expand=True)
-    t.add_column(style="bold #ffb454", no_wrap=True)
+    t.add_column(style="bold", no_wrap=True)
     t.add_column(style="bold", no_wrap=True)
     t.add_column(ratio=1)
     last = None
@@ -393,6 +395,14 @@ def help_table():
 class Cin7Tui(App):
     """Operation browser on the left, form and results on the right."""
 
+    STATE_FILE = "ui.json"
+    SKIN = CORE
+    TREE_WIDTH = 30
+    SHELF = "Quick views"
+    OPERATIONS = "All operations"
+    EXPAND_OPERATIONS = True
+    SPLASH = WordmarkSplash
+
     TITLE = "cin7"
     SUB_TITLE = ""
     CSS = """
@@ -401,7 +411,8 @@ class Cin7Tui(App):
     #modebar.public { background: $success 35%; }
     #modebar.internal { background: $error 55%; color: white; }
     #modebar.reference { background: $warning 40%; }
-    #left { width: 44; border-right: solid $panel; }
+    #left { width: 30; border: round $primary; background: $panel; color: #f3f5f8; padding: 0 1; }
+    #ops { background: $panel; color: #f3f5f8; }
     #left.hidden { display: none; }
     #filter { margin: 0 1; }
     #ops { height: 1fr; }
@@ -473,8 +484,11 @@ class Cin7Tui(App):
         Binding("ctrl+q", "quit", "Quit"),
     ]
 
-    def __init__(self, rate: float = DEFAULT_PER_MIN, export_dir: Path | None = None):
+    def __init__(self, rate: float = DEFAULT_PER_MIN, export_dir: Path | None = None, *, splash: bool = False):
         super().__init__()
+        self.register_theme(self.SKIN)
+        self.theme = self.SKIN.name
+        self.show_splash = splash
         self.rate = rate
         self.export_dir = export_dir or Path.cwd()
         self.op: spec.Operation | None = None
@@ -490,8 +504,8 @@ class Cin7Tui(App):
         self.client = None
         self.clients: dict = {}
         self.running = False
-        ui = load_ui_state()
-        self.sidebar_width = int(ui.get("sidebar_width", 44))
+        ui = load_ui_state(self.STATE_FILE)
+        self.sidebar_width = int(ui.get("sidebar_width", self.TREE_WIDTH))
         self.compact = bool(ui.get("compact", False))
         self.show_writes = bool(ui.get("show_writes", False))
         self.pins: list[str] = list(ui.get("pins", []))
@@ -557,6 +571,9 @@ class Cin7Tui(App):
         self._fill_downloads()
         self.log_line(f"API root {base_url()} · {self.rate:g} calls/min shared with every cin7 process")
 
+        if self.show_splash:
+            self.push_screen(self.SPLASH())
+
     # --- sidebar -------------------------------------------------------------
 
     def _apply_sidebar(self) -> None:
@@ -574,7 +591,7 @@ class Cin7Tui(App):
                 "pins": self.pins,
                 "recent": self.recent,
                 "saved": self.saved,
-            }
+            }, self.STATE_FILE
         )
 
     def action_toggle_sidebar(self) -> None:
@@ -639,12 +656,18 @@ class Cin7Tui(App):
                 and (not needle or needle in f"{o.group} {o.name} {o.path} {o.resource} {o.title}".lower())
             ]
 
+        quick = tree.root.add(self.SHELF, expand=True)
+        for key, label, *_ in QUICK_VIEWS:
+            if not needle or needle in label.lower():
+                quick.add_leaf(f"⚡ {label}", data=("quick", key))
+        operations = tree.root.add(self.OPERATIONS, expand=self.EXPAND_OPERATIONS or bool(needle))
+
         def section(label: str, groups: list[str], style: str, leaf_style: str = "") -> None:
             found = [(g, matches(by_group[g])) for g in groups if g in by_group]
             found = [(g, m) for g, m in found if m]
             if not found:
                 return
-            head = tree.root.add(label, data=None, expand=True)
+            head = operations.add(label, data=None, expand=True)
             for g, ops in found:
                 sendable = sum(first_ok(o) for o in ops)
                 title = MAIN_TITLES.get(g) or ops[0].group_title.removeprefix("Web · ")
@@ -657,24 +680,24 @@ class Cin7Tui(App):
             ops = [o for o in (op_by_name(n) for n in names) if o is not None and (not needle or needle in o.full_name)]
             if not ops:
                 return
-            head = tree.root.add(label, data=None, expand=True)
+            head = quick.add(label, data=None, expand=True)
             for o in ops:
-                head.add_leaf(f"{o.full_name}", data=o)
+                head.add_leaf(f"{o.group} · {leaf_label(o)}", data=o)
 
         quick_section("[bold]◆ PINNED[/]", self.pins)
         quick_section("[bold]↺ RECENT[/]", [n for n in self.recent if n not in self.pins][:MAX_RECENT])
         public = [g for g, ops in by_group.items() if ops[0].is_public]
-        section("[bold]★ MAIN[/]", [g for g in MAIN_GROUPS if g in public], "bold black on #ffb454")
-        section("[bold cyan]◇ PUBLIC API[/] [dim]· API key[/]", [g for g in public if g not in MAIN_GROUPS], "cyan")
+        section("[bold]★ MAIN[/]", [g for g in MAIN_GROUPS if g in public], "bold")
+        section("[bold]◇ PUBLIC API[/] [dim]· API key[/]", [g for g in public if g not in MAIN_GROUPS], "bold")
         web = [g for g, ops in by_group.items() if ops[0].source == "web"]
         web.sort(key=lambda g: (g.removeprefix("web-") not in MAIN_WEB, g))
-        section("[bold #d070ff]⬢ INTERNAL[/] [dim]· your login · reads only[/]", web, "#d070ff", "#b58ad8")
+        section("[bold]⬢ INTERNAL[/] [dim]· your login · reads only[/]", web, "italic", "")
         prints = [p for p in printing.endpoints() if not needle or needle in f"{p.path} {p.where}".lower()]
         if prints:
-            head = tree.root.add("[bold #4fd1c5]⎙ PRINT[/] [dim]· where printing lives[/]", data=None, expand=bool(needle))
+            head = operations.add("[bold]⎙ PRINT[/] [dim]· where printing lives[/]", data=None, expand=bool(needle))
             for pe in prints:
                 mark = "" if pe.sendable else " [dim](not mapped)[/]"
-                head.add_leaf(f"[#4fd1c5]{pe.path}[/] [dim]{'bulk' if pe.bulk else 'one'}[/]{mark}", data=("print", pe))
+                head.add_leaf(f"[bold]⎙ {pe.path}[/] [dim]{'bulk' if pe.bulk else 'one'}[/]{mark}", data=("print", pe))
         ref = [g for g, ops in by_group.items() if ops[0].source in ("wms", "mes", "report-service")]
         section("[bold dim]▫ REFERENCE[/] [dim]· never sent[/]", ref, "dim")
 
@@ -702,6 +725,8 @@ class Cin7Tui(App):
         data = event.node.data
         if isinstance(data, spec.Operation):
             self.select(data)
+        elif isinstance(data, tuple) and data and data[0] == "quick":
+            self.action_quick(data[1])
         elif isinstance(data, tuple) and data and data[0] == "print":
             self._show_print_info(data[1])
         else:
@@ -768,9 +793,9 @@ class Cin7Tui(App):
         if op.is_public:
             kind = "[yellow]WRITE · not runnable here[/]" if op.is_write else "read"
         elif op.runnable:
-            kind = "[#d070ff]INTERNAL read · browser session[/]" + (" · download" if op.file else "")
+            kind = "[bold]INTERNAL read · browser session[/]" + (" · download" if op.file else "")
         else:
-            kind = "[#d070ff]INTERNAL · never sent[/]" if op.source == "web" else "[dim]reference only[/]"
+            kind = "[bold]INTERNAL · never sent[/]" if op.source == "web" else "[dim]reference only[/]"
         self.query_one("#op-title", Static).update(f"cin7 {op.full_name}  [dim]{kind}[/]")
         alias = f" · alias {', '.join(op.aliases)}" if op.aliases else ""
         pages = f" · used on {', '.join(op.pages[:4])}" if op.pages else ""
@@ -1366,7 +1391,7 @@ class Cin7Tui(App):
     def _show_print_info(self, pe: printing.PrintEndpoint) -> None:
         self.op = None
         self._set_mode(None)
-        self.query_one("#op-title", Static).update(f"[bold #4fd1c5]⎙ {pe.path}[/]  [dim]{'bulk' if pe.bulk else 'one record'}[/]")
+        self.query_one("#op-title", Static).update(f"[bold]⎙ {pe.path}[/]  [dim]{'bulk' if pe.bulk else 'one record'}[/]")
         self.query_one("#op-meta", Static).update(f"Lives on: {pe.where or 'unknown'}")
         form = self.query_one("#form", VerticalScroll)
         form.remove_children()
@@ -1533,7 +1558,7 @@ class Cin7Tui(App):
         self.query_one("#log", RichLog).write(text)
 
 
-def run(rate: float = DEFAULT_PER_MIN) -> int:
+def run(rate: float = DEFAULT_PER_MIN, *, splash: bool = True) -> int:
     """Start the TUI. Returns an exit code."""
-    Cin7Tui(rate=rate).run()
+    Cin7Tui(rate=rate, splash=splash and os.getenv("CIN7_TUI_SPLASH") != "0").run()
     return 0

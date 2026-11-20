@@ -69,6 +69,8 @@ cin7 auth test
 
 ## TUI
 
+The Cin7 Core skin opens with a short wordmark fade. Quick views and All operations share the 30-column sidebar. Run `cin7 tui --no-splash` to enter directly.
+
 ![cin7 tui (sample data)](docs/tui.svg)
 
 | Key | Does | Key | Does |
